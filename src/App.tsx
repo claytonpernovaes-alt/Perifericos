@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   Package,
   AlertCircle,
+  AlertTriangle,
   X,
   Filter,
   Layers,
@@ -32,7 +33,8 @@ import {
   BarChart3,
   Download,
   LogOut,
-  LogIn
+  LogIn,
+  RefreshCw
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -141,12 +143,17 @@ export default function App() {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<string>('Todos');
   const [activeTab, setActiveTab] = useState<'active' | 'history' | 'stats'>('active');
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [forceDemoMode, setForceDemoMode] = useState(false);
 
   // Check if Firebase is configured
-  const isFirebaseConfigured = firebaseConfig.apiKey && !firebaseConfig.apiKey.includes('PASTE_YOUR_API_KEY_HERE');
+  const isFirebaseConfigured = !forceDemoMode && firebaseConfig.apiKey && 
+    !firebaseConfig.apiKey.includes('PASTE_YOUR_API_KEY_HERE') && 
+    !firebaseConfig.apiKey.includes('COLE_AQUI_SUA_API_KEY');
 
   // Form state
-  const [userName, setUserName] = useState('');
+  const [formUserName, setFormUserName] = useState('');
+  const [formUserEmail, setFormUserEmail] = useState('');
   const [peripheralType, setPeripheralType] = useState<PeripheralType>('Mouse');
   const [quantity, setQuantity] = useState(1);
   const [requestReason, setRequestReason] = useState<PeripheralRequest['requestReason']>('new_hire');
@@ -168,7 +175,8 @@ export default function App() {
         photoURL: null,
       };
       setUser(mockUser as any);
-      setUserName('Usuário Demo');
+      setFormUserName(mockUser.displayName);
+      setFormUserEmail(mockUser.email);
       setIsAuthReady(true);
       return;
     }
@@ -177,7 +185,8 @@ export default function App() {
       setUser(currentUser);
       setIsAuthReady(true);
       if (currentUser) {
-        setUserName(currentUser.displayName || '');
+        setFormUserName(currentUser.displayName || '');
+        setFormUserEmail(currentUser.email || '');
       }
     });
     return () => unsubscribe();
@@ -231,8 +240,8 @@ export default function App() {
     const requestId = crypto.randomUUID();
     const newRequest: PeripheralRequest = {
       id: requestId,
-      userName: user.displayName || 'Usuário',
-      userEmail: user.email || '',
+      userName: formUserName || user.displayName || 'Usuário',
+      userEmail: formUserEmail || user.email || '',
       userId: user.uid,
       peripheralType,
       quantity,
@@ -262,6 +271,8 @@ export default function App() {
   };
 
   const resetForm = () => {
+    setFormUserName(user?.displayName || '');
+    setFormUserEmail(user?.email || '');
     setPeripheralType('Mouse');
     setQuantity(1);
     setRequestReason('new_hire');
@@ -431,7 +442,21 @@ export default function App() {
     'Alta': '#FF5A5F',
   };
 
-  const isAdmin = user?.email === 'claytonper.novaes@mercadolivre.com';
+  const isAdmin = user?.email === 'claytonper.novaes@mercadolivre.com' || user?.email === 'claytonnovaes01@gmail.com' || (!isFirebaseConfigured && user?.email === 'demo@mercadolivre.com');
+
+  const handleLogin = async () => {
+    setLoginError(null);
+    try {
+      await loginWithGoogle();
+    } catch (error: any) {
+      console.error('Login error:', error);
+      if (error.code === 'auth/configuration-not-found') {
+        setLoginError('Provedor de login "Google" não ativado no Console do Firebase. Ative-o em Build > Authentication > Sign-in method.');
+      } else {
+        setLoginError('Erro ao fazer login: ' + (error.message || 'Erro desconhecido'));
+      }
+    }
+  };
 
   if (!isAuthReady) {
     return (
@@ -462,13 +487,30 @@ export default function App() {
           <p className="text-gray-500 mb-8">Faça login com sua conta corporativa para solicitar ou gerenciar periféricos.</p>
           
           {isFirebaseConfigured ? (
-            <button 
-              onClick={loginWithGoogle}
-              className="w-full bg-ml-blue text-white py-4 rounded-lg font-bold flex items-center justify-center gap-3 hover:bg-ml-blue/90 transition-all shadow-lg shadow-ml-blue/20 active:scale-95"
-            >
-              <LogIn className="w-5 h-5" />
-              Entrar com Google
-            </button>
+            <div className="space-y-4">
+              {loginError && (
+                <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-red-800 text-sm text-left">
+                  <p className="font-bold mb-1 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4" />
+                    Erro de Configuração
+                  </p>
+                  <p>{loginError}</p>
+                  <button 
+                    onClick={() => setForceDemoMode(true)}
+                    className="mt-3 text-red-600 font-bold hover:underline"
+                  >
+                    Usar Modo Demo (Offline)
+                  </button>
+                </div>
+              )}
+              <button 
+                onClick={handleLogin}
+                className="w-full bg-ml-blue text-white py-4 rounded-lg font-bold flex items-center justify-center gap-3 hover:bg-ml-blue/90 transition-all shadow-lg shadow-ml-blue/20 active:scale-95"
+              >
+                <LogIn className="w-5 h-5" />
+                Entrar com Google
+              </button>
+            </div>
           ) : (
             <div className="space-y-4">
               <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-amber-800 text-sm mb-4">
@@ -527,6 +569,15 @@ export default function App() {
               >
                 <LogOut className="w-4 h-4" />
               </button>
+              {isAdmin && (
+                <button 
+                  onClick={() => window.location.reload()}
+                  className="p-2 hover:bg-black/5 rounded-full transition-colors text-gray-600"
+                  title="Atualizar Página"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                </button>
+              )}
               <button 
                 onClick={() => setIsFormOpen(true)}
                 className="bg-ml-blue text-white px-5 py-2 rounded-md text-sm font-semibold flex items-center gap-2 hover:bg-ml-blue/90 transition-all shadow-sm active:scale-95"
@@ -560,7 +611,7 @@ export default function App() {
         </div>
 
         {/* Tabs */}
-        <div className="flex border-b border-gray-200 mb-6 overflow-x-auto scrollbar-hide">
+        <div className="flex border-b border-gray-200 mb-6 overflow-x-auto">
           <button
             onClick={() => setActiveTab('active')}
             className={`px-6 py-3 text-sm font-bold transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${
@@ -583,17 +634,19 @@ export default function App() {
             <History className="w-4 h-4" />
             Histórico / Entregues
           </button>
-          <button
-            onClick={() => setActiveTab('stats')}
-            className={`px-6 py-3 text-sm font-bold transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${
-              activeTab === 'stats' 
-                ? 'border-ml-blue text-ml-blue' 
-                : 'border-transparent text-gray-400 hover:text-gray-600'
-            }`}
-          >
-            <BarChart3 className="w-4 h-4" />
-            Estatísticas
-          </button>
+          {isAdmin && (
+            <button
+              onClick={() => setActiveTab('stats')}
+              className={`px-6 py-3 text-sm font-bold transition-all border-b-2 flex items-center gap-2 whitespace-nowrap ${
+                activeTab === 'stats' 
+                  ? 'border-ml-blue text-ml-blue' 
+                  : 'border-transparent text-gray-400 hover:text-gray-600'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4" />
+              Estatísticas (Admin)
+            </button>
+          )}
         </div>
 
         {activeTab !== 'stats' ? (
@@ -623,6 +676,16 @@ export default function App() {
                   ))}
                 </select>
               </div>
+              {isAdmin && (
+                <button 
+                  onClick={() => window.location.reload()}
+                  className="bg-white border border-gray-200 rounded-lg px-4 py-3 flex items-center gap-2 text-sm font-bold text-gray-600 hover:bg-gray-50 transition-all active:scale-95"
+                  title="Atualizar Dados"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span className="hidden sm:inline">Atualizar</span>
+                </button>
+              )}
             </div>
 
             {/* Requests List */}
@@ -788,6 +851,13 @@ export default function App() {
               >
                 <Download className="w-4 h-4" />
                 Exportar Dados (CSV)
+              </button>
+              <button
+                onClick={() => window.location.reload()}
+                className="flex items-center gap-2 bg-white border border-gray-200 text-gray-700 px-4 py-2 rounded-lg font-bold hover:bg-gray-50 transition-all shadow-sm"
+              >
+                <RefreshCw className="w-4 h-4" />
+                Atualizar
               </button>
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -955,6 +1025,31 @@ export default function App() {
               </div>
               
               <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Nome Completo</label>
+                    <input 
+                      required
+                      type="text" 
+                      placeholder="Seu nome completo"
+                      value={formUserName}
+                      onChange={(e) => setFormUserName(e.target.value)}
+                      className="w-full px-4 py-3 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-ml-blue/20 transition-all"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">E-mail Corporativo</label>
+                    <input 
+                      required
+                      type="email" 
+                      placeholder="seu.nome@mercadolivre.com"
+                      value={formUserEmail}
+                      onChange={(e) => setFormUserEmail(e.target.value)}
+                      className="w-full px-4 py-3 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-ml-blue/20 transition-all"
+                    />
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Tipo de Periférico</label>
