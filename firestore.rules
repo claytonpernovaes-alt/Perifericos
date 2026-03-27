@@ -1,0 +1,78 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: requests
+    // Document ID: requestId
+    // Fields:
+    //   - id: string (required) - Unique ID of the request
+    //   - userName: string (required) - Name of the user
+    //   - userEmail: string (required) - Email of the user
+    //   - userId: string (required) - Firebase Auth UID
+    //   - peripheralType: string (required, enum) - Type of peripheral
+    //   - quantity: number (required, positive) - Number of items
+    //   - description: string (optional) - Additional details
+    //   - requestReason: string (required, enum) - Reason for request
+    //   - status: string (required, enum) - Current status
+    //   - createdAt: number (required) - Creation timestamp
+    //   - deliveryDate: number (optional) - Delivery timestamp
+    //   - urgency: string (required, enum) - Urgency level
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && 
+        (request.auth.token.email == "claytonper.novaes@mercadolivre.com" && request.auth.token.email_verified == true);
+    }
+
+    function isValidRequest(data) {
+      return data.keys().hasAll(['id', 'userName', 'userEmail', 'userId', 'peripheralType', 'quantity', 'requestReason', 'status', 'createdAt', 'urgency']) &&
+             data.id is string &&
+             data.userName is string && data.userName.size() > 0 && data.userName.size() < 100 &&
+             data.userEmail is string && data.userEmail.size() > 0 && data.userEmail.size() < 100 &&
+             data.userId is string &&
+             data.peripheralType in ['Mouse', 'Teclado', 'Fone de Ouvido', 'Monitor', 'Webcam', 'Cabos', 'Adaptador', 'Bateria/Carregador', 'Suporte de Notebook', 'Cadeira Ergonômica', 'Mesa', 'Outro'] &&
+             data.quantity is number && data.quantity > 0 && data.quantity < 100 &&
+             data.requestReason in ['broken', 'new_hire', 'upgrade', 'other'] &&
+             data.status in ['pending', 'ordered', 'delivered'] &&
+             data.createdAt is number &&
+             data.urgency in ['low', 'medium', 'high'] &&
+             (!('description' in data) || (data.description is string && data.description.size() < 1000)) &&
+             (!('deliveryDate' in data) || data.deliveryDate is number);
+    }
+
+    match /requests/{requestId} {
+      // Anyone authenticated can read all requests (to see what's happening in the company)
+      allow read: if isAuthenticated();
+      
+      // Users can create their own requests
+      allow create: if isAuthenticated() && 
+                      isValidRequest(request.resource.data) && 
+                      request.resource.data.userId == request.auth.uid;
+      
+      // Admins can update any request (to change status)
+      // Owners can update their own requests (to change details, but not status unless they are admin)
+      allow update: if isAuthenticated() && 
+                      isValidRequest(request.resource.data) && 
+                      (isAdmin() || (isOwner(resource.data.userId) && request.resource.data.status == resource.data.status));
+      
+      // Only admins or owners can delete requests
+      allow delete: if isAdmin() || isOwner(resource.data.userId);
+    }
+  }
+}

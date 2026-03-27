@@ -1,4 +1,4 @@
-import { useState, useEffect, FormEvent } from 'react';
+import React, { useState, useEffect, FormEvent, Component, ReactNode } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Plus, 
@@ -30,7 +30,9 @@ import {
   Handshake,
   History,
   BarChart3,
-  Download
+  Download,
+  LogOut,
+  LogIn
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -46,6 +48,30 @@ import {
   Pie 
 } from 'recharts';
 import { PeripheralRequest, PeripheralType } from './types';
+import { 
+  auth, 
+  db, 
+  loginWithGoogle, 
+  logout, 
+  onAuthStateChanged, 
+  User, 
+  requestsCollection, 
+  handleFirestoreError, 
+  OperationType
+} from './firebase';
+import firebaseConfig from '../firebase-applet-config.json';
+import { 
+  onSnapshot, 
+  query, 
+  orderBy, 
+  where,
+  doc, 
+  setDoc, 
+  updateDoc, 
+  deleteDoc,
+  serverTimestamp
+} from 'firebase/firestore';
+
 
 const PERIPHERAL_TYPES: PeripheralType[] = [
   'Mouse', 'Teclado', 'Fone de Ouvido', 'Monitor', 'Webcam', 'Cabos', 
@@ -106,6 +132,8 @@ const STATUS_ICONS = {
 };
 
 export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [isAuthReady, setIsAuthReady] = useState(false);
   const [requests, setRequests] = useState<PeripheralRequest[]>([]);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [isDeliveryModalOpen, setIsDeliveryModalOpen] = useState(false);
@@ -113,6 +141,9 @@ export default function App() {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<string>('Todos');
   const [activeTab, setActiveTab] = useState<'active' | 'history' | 'stats'>('active');
+
+  // Check if Firebase is configured
+  const isFirebaseConfigured = firebaseConfig.apiKey && !firebaseConfig.apiKey.includes('PASTE_YOUR_API_KEY_HERE');
 
   // Form state
   const [userName, setUserName] = useState('');
@@ -126,30 +157,83 @@ export default function App() {
   // Delivery Modal state
   const [modalDeliveryDate, setModalDeliveryDate] = useState(new Date().toISOString().split('T')[0]);
 
-  // Load from localStorage
+  // Auth listener
   useEffect(() => {
-    const saved = localStorage.getItem('peripheral_requests');
-    if (saved) {
-      try {
-        setRequests(JSON.parse(saved));
-      } catch (e) {
-        console.error('Failed to parse requests', e);
-      }
+    if (!isFirebaseConfigured) {
+      // Demo Mode: Set a mock user
+      const mockUser = {
+        uid: 'demo-user-123',
+        displayName: 'Usuário Demo',
+        email: 'demo@mercadolivre.com',
+        photoURL: null,
+      };
+      setUser(mockUser as any);
+      setUserName('Usuário Demo');
+      setIsAuthReady(true);
+      return;
     }
-  }, []);
 
-  // Save to localStorage
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setIsAuthReady(true);
+      if (currentUser) {
+        setUserName(currentUser.displayName || '');
+      }
+    });
+    return () => unsubscribe();
+  }, [isFirebaseConfigured]);
+
+  // Real-time Firestore listener or Local Storage fallback
   useEffect(() => {
-    localStorage.setItem('peripheral_requests', JSON.stringify(requests));
-  }, [requests]);
+    if (!isAuthReady || !user) return;
 
-  const handleSubmit = (e: FormEvent) => {
+    if (!isFirebaseConfigured) {
+      // Demo Mode: Load from local storage
+      const saved = localStorage.getItem('ml_peripherals_requests');
+      if (saved) {
+        try {
+          setRequests(JSON.parse(saved));
+        } catch (e) {
+          console.error('Error parsing local requests', e);
+        }
+      }
+      return;
+    }
+
+    let q = query(requestsCollection, orderBy('createdAt', 'desc'));
+    
+    // If not admin, only show user's own requests
+    if (user.email !== 'claytonper.novaes@mercadolivre.com') {
+      q = query(requestsCollection, where('userId', '==', user.uid), orderBy('createdAt', 'desc'));
+    }
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const data = snapshot.docs.map(doc => doc.data() as PeripheralRequest);
+      setRequests(data);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'requests');
+    });
+
+    return () => unsubscribe();
+  }, [isAuthReady, user, isFirebaseConfigured]);
+
+  // Sync to local storage in Demo Mode
+  useEffect(() => {
+    if (!isFirebaseConfigured && requests.length > 0) {
+      localStorage.setItem('ml_peripherals_requests', JSON.stringify(requests));
+    }
+  }, [requests, isFirebaseConfigured]);
+
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!userName.trim()) return;
+    if (!user) return;
 
+    const requestId = crypto.randomUUID();
     const newRequest: PeripheralRequest = {
-      id: crypto.randomUUID(),
-      userName,
+      id: requestId,
+      userName: user.displayName || 'Usuário',
+      userEmail: user.email || '',
+      userId: user.uid,
       peripheralType,
       quantity,
       requestReason,
@@ -160,13 +244,24 @@ export default function App() {
       urgency,
     };
 
-    setRequests([newRequest, ...requests]);
-    setIsFormOpen(false);
-    resetForm();
+    if (!isFirebaseConfigured) {
+      // Demo Mode: Update local state
+      setRequests(prev => [newRequest, ...prev]);
+      setIsFormOpen(false);
+      resetForm();
+      return;
+    }
+
+    try {
+      await setDoc(doc(db, 'requests', requestId), newRequest);
+      setIsFormOpen(false);
+      resetForm();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `requests/${requestId}`);
+    }
   };
 
   const resetForm = () => {
-    setUserName('');
     setPeripheralType('Mouse');
     setQuantity(1);
     setRequestReason('new_hire');
@@ -175,25 +270,66 @@ export default function App() {
     setFormDeliveryDate('');
   };
 
-  const updateStatus = (id: string, status: PeripheralRequest['status']) => {
+  const updateStatus = async (id: string, status: PeripheralRequest['status']) => {
     if (status === 'delivered') {
       setDeliveryRequestId(id);
       setIsDeliveryModalOpen(true);
     } else {
-      setRequests(requests.map(r => r.id === id ? { ...r, status } : r));
+      if (!isFirebaseConfigured) {
+        // Demo Mode
+        setRequests(prev => prev.map(r => r.id === id ? { ...r, status } : r));
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'requests', id), { status });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `requests/${id}`);
+      }
     }
   };
 
-  const handleConfirmDelivery = () => {
+  const handleConfirmDelivery = async () => {
     if (!deliveryRequestId) return;
     const deliveryTime = new Date(modalDeliveryDate).getTime();
-    setRequests(requests.map(r => r.id === deliveryRequestId ? { ...r, status: 'delivered', deliveryDate: deliveryTime } : r));
-    setIsDeliveryModalOpen(false);
-    setDeliveryRequestId(null);
+    
+    if (!isFirebaseConfigured) {
+      // Demo Mode
+      setRequests(prev => prev.map(r => r.id === deliveryRequestId ? { 
+        ...r, 
+        status: 'delivered', 
+        deliveryDate: deliveryTime 
+      } : r));
+      setIsDeliveryModalOpen(false);
+      setDeliveryRequestId(null);
+      return;
+    }
+
+    try {
+      await updateDoc(doc(db, 'requests', deliveryRequestId), { 
+        status: 'delivered', 
+        deliveryDate: deliveryTime 
+      });
+      setIsDeliveryModalOpen(false);
+      setDeliveryRequestId(null);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `requests/${deliveryRequestId}`);
+    }
   };
 
-  const deleteRequest = (id: string) => {
-    setRequests(requests.filter(r => r.id !== id));
+  const deleteRequest = async (id: string) => {
+    if (!window.confirm('Tem certeza que deseja excluir esta solicitação?')) return;
+    
+    if (!isFirebaseConfigured) {
+      // Demo Mode
+      setRequests(prev => prev.filter(r => r.id !== id));
+      return;
+    }
+
+    try {
+      await deleteDoc(doc(db, 'requests', id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `requests/${id}`);
+    }
   };
 
   const filteredRequests = requests.filter(r => {
@@ -295,32 +431,112 @@ export default function App() {
     'Alta': '#FF5A5F',
   };
 
+  const isAdmin = user?.email === 'claytonper.novaes@mercadolivre.com';
+
+  if (!isAuthReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-ml-bg">
+        <div className="flex flex-col items-center gap-4">
+          <div className="w-12 h-12 border-4 border-ml-blue border-t-transparent rounded-full animate-spin" />
+          <p className="text-sm font-bold text-gray-500 uppercase tracking-widest">Carregando...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-ml-bg p-4">
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full text-center"
+        >
+          <img 
+            src="https://http2.mlstatic.com/frontend-assets/ml-web-navigation/ui-navigation/5.21.22/mercadolibre/logo__large_plus.png" 
+            alt="Mercado Livre" 
+            className="h-10 w-auto mx-auto mb-8"
+            referrerPolicy="no-referrer"
+          />
+          <h1 className="text-2xl font-bold mb-2">Reposição de Periféricos</h1>
+          <p className="text-gray-500 mb-8">Faça login com sua conta corporativa para solicitar ou gerenciar periféricos.</p>
+          
+          {isFirebaseConfigured ? (
+            <button 
+              onClick={loginWithGoogle}
+              className="w-full bg-ml-blue text-white py-4 rounded-lg font-bold flex items-center justify-center gap-3 hover:bg-ml-blue/90 transition-all shadow-lg shadow-ml-blue/20 active:scale-95"
+            >
+              <LogIn className="w-5 h-5" />
+              Entrar com Google
+            </button>
+          ) : (
+            <div className="space-y-4">
+              <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-amber-800 text-sm mb-4">
+                <p className="font-bold mb-1">Modo de Demonstração Ativo</p>
+                <p>O Firebase não foi configurado. Seus dados serão salvos localmente neste navegador.</p>
+              </div>
+              <button 
+                onClick={() => setIsAuthReady(true)}
+                className="w-full bg-ml-blue text-white py-4 rounded-lg font-bold flex items-center justify-center gap-3 hover:bg-ml-blue/90 transition-all shadow-lg shadow-ml-blue/20 active:scale-95"
+              >
+                <Monitor className="w-5 h-5" />
+                Acessar App (Demo)
+              </button>
+            </div>
+          )}
+        </motion.div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-ml-bg text-ml-text font-sans selection:bg-ml-blue/20">
-      {/* Header */}
-      <header className="bg-ml-yellow border-b border-black/5 sticky top-0 z-10 shadow-sm">
-        <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <img 
-              src="https://http2.mlstatic.com/frontend-assets/ml-web-navigation/ui-navigation/5.21.22/mercadolibre/logo__large_plus.png" 
-              alt="Mercado Livre" 
-              className="h-8 w-auto"
-              referrerPolicy="no-referrer"
-            />
-            <div className="h-6 w-[1px] bg-black/10 mx-1 hidden sm:block" />
-            <div className="hidden sm:block">
-              <p className="text-[10px] uppercase tracking-widest font-bold text-ml-text/60">Reposição de Periféricos</p>
+        {/* Header */}
+        <header className="bg-ml-yellow border-b border-black/5 sticky top-0 z-10 shadow-sm">
+          <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between">
+            <div className="flex items-center gap-4">
+              <img 
+                src="https://http2.mlstatic.com/frontend-assets/ml-web-navigation/ui-navigation/5.21.22/mercadolibre/logo__large_plus.png" 
+                alt="Mercado Livre" 
+                className="h-8 w-auto"
+                referrerPolicy="no-referrer"
+              />
+              <div className="h-6 w-[1px] bg-black/10 mx-1 hidden sm:block" />
+              <div className="hidden sm:block">
+                <p className="text-[10px] uppercase tracking-widest font-bold text-ml-text/60">Reposição de Periféricos</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-4">
+              {!isFirebaseConfigured && (
+                <div className="bg-amber-100 text-amber-700 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border border-amber-200">
+                  Modo Demo
+                </div>
+              )}
+              <div className="hidden md:flex flex-col items-end">
+                <p className="text-xs font-bold">{user.displayName}</p>
+                {isAdmin && (
+                  <span className="text-[9px] font-bold text-ml-blue uppercase tracking-wider bg-ml-blue/10 px-1.5 py-0.5 rounded">
+                    Administrador
+                  </span>
+                )}
+              </div>
+              <button 
+                onClick={logout}
+                className="p-2 hover:bg-black/5 rounded-full transition-colors text-gray-600"
+                title="Sair"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+              <button 
+                onClick={() => setIsFormOpen(true)}
+                className="bg-ml-blue text-white px-5 py-2 rounded-md text-sm font-semibold flex items-center gap-2 hover:bg-ml-blue/90 transition-all shadow-sm active:scale-95"
+              >
+                <Plus className="w-4 h-4" />
+                Nova Solicitação
+              </button>
             </div>
           </div>
-          <button 
-            onClick={() => setIsFormOpen(true)}
-            className="bg-ml-blue text-white px-5 py-2 rounded-md text-sm font-semibold flex items-center gap-2 hover:bg-ml-blue/90 transition-all shadow-sm active:scale-95"
-          >
-            <Plus className="w-4 h-4" />
-            Nova Solicitação
-          </button>
-        </div>
-      </header>
+        </header>
 
       <main className="max-w-5xl mx-auto px-4 py-8">
         {/* Stats & Filters */}
@@ -464,6 +680,11 @@ export default function App() {
                             <div className="flex-1">
                               <div className="flex items-center gap-2 mb-1">
                                 <h3 className="font-bold text-gray-900">{request.userName}</h3>
+                                {isAdmin && (
+                                  <span className="text-[10px] text-gray-400 font-normal">
+                                    ({request.userEmail})
+                                  </span>
+                                )}
                                 <span className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${URGENCY_COLORS[request.urgency]}`}>
                                   {URGENCY_LABELS[request.urgency]}
                                 </span>
@@ -511,33 +732,35 @@ export default function App() {
                               <span className="uppercase tracking-wide">{STATUS_LABELS[request.status]}</span>
                             </div>
                             
-                            <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                              {request.status === 'pending' && (
-                                <button 
-                                  onClick={() => updateStatus(request.id, 'ordered')}
-                                  className="p-2 hover:bg-ml-blue/10 text-ml-blue rounded-lg transition-colors"
-                                  title="Marcar como Encomendado"
-                                >
-                                  <Package className="w-4 h-4" />
-                                </button>
-                              )}
-                              {request.status === 'ordered' && (
-                                <button 
-                                  onClick={() => updateStatus(request.id, 'delivered')}
-                                  className="p-2 hover:bg-green-50 text-green-600 rounded-lg transition-colors"
-                                  title="Marcar como Entregue"
-                                >
-                                  <CheckCircle2 className="w-4 h-4" />
-                                </button>
-                              )}
-                              <button 
-                                onClick={() => deleteRequest(request.id)}
-                                className="p-2 hover:bg-red-50 text-red-600 rounded-lg transition-colors"
-                                title="Excluir Solicitação"
-                              >
-                                <X className="w-4 h-4" />
-                              </button>
-                            </div>
+                              <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                                {(request.status === 'pending' && (isAdmin || request.userId === user.uid)) && (
+                                  <button 
+                                    onClick={() => updateStatus(request.id, 'ordered')}
+                                    className="p-2 hover:bg-ml-blue/10 text-ml-blue rounded-lg transition-colors"
+                                    title="Marcar como Encomendado"
+                                  >
+                                    <Package className="w-4 h-4" />
+                                  </button>
+                                )}
+                                {(request.status === 'ordered' && (isAdmin || request.userId === user.uid)) && (
+                                  <button 
+                                    onClick={() => updateStatus(request.id, 'delivered')}
+                                    className="p-2 hover:bg-green-50 text-green-600 rounded-lg transition-colors"
+                                    title="Marcar como Entregue"
+                                  >
+                                    <CheckCircle2 className="w-4 h-4" />
+                                  </button>
+                                )}
+                                {(isAdmin || request.userId === user.uid) && (
+                                  <button 
+                                    onClick={() => deleteRequest(request.id)}
+                                    className="p-2 hover:bg-red-50 text-red-600 rounded-lg transition-colors"
+                                    title="Excluir Solicitação"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                )}
+                              </div>
                           </div>
                         </div>
                       </motion.div>
@@ -729,17 +952,6 @@ export default function App() {
               <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Nome do Usuário</label>
-                    <input 
-                      required
-                      type="text" 
-                      value={userName}
-                      onChange={(e) => setUserName(e.target.value)}
-                      placeholder="ex: João Silva"
-                      className="w-full px-4 py-3 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-ml-blue/20 transition-all"
-                    />
-                  </div>
-                  <div>
                     <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Tipo de Periférico</label>
                     <select 
                       value={peripheralType}
@@ -751,9 +963,6 @@ export default function App() {
                       ))}
                     </select>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Quantidade</label>
                     <input 
@@ -765,6 +974,9 @@ export default function App() {
                       className="w-full px-4 py-3 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-ml-blue/20 transition-all"
                     />
                   </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Urgência</label>
                     <select 
@@ -777,9 +989,6 @@ export default function App() {
                       <option value="high">Alta</option>
                     </select>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Motivo da Solicitação</label>
                     <select 
@@ -792,17 +1001,18 @@ export default function App() {
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Data de Entrega (Opcional)</label>
-                    <div className="relative">
-                      <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
-                      <input 
-                        type="date" 
-                        value={formDeliveryDate}
-                        onChange={(e) => setFormDeliveryDate(e.target.value)}
-                        className="w-full pl-10 pr-4 py-3 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-ml-blue/20 transition-all"
-                      />
-                    </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Data de Entrega (Opcional)</label>
+                  <div className="relative">
+                    <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+                    <input 
+                      type="date" 
+                      value={formDeliveryDate}
+                      onChange={(e) => setFormDeliveryDate(e.target.value)}
+                      className="w-full pl-10 pr-4 py-3 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-ml-blue/20 transition-all"
+                    />
                   </div>
                 </div>
 
@@ -895,6 +1105,6 @@ export default function App() {
           </div>
         )}
       </AnimatePresence>
-    </div>
+      </div>
   );
 }

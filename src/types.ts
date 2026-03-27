@@ -1,6 +1,8 @@
 export interface PeripheralRequest {
   id: string;
   userName: string;
+  userEmail: string;
+  userId: string;
   peripheralType: PeripheralType;
   quantity: number;
   description: string;

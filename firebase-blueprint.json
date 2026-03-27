@@ -1,0 +1,42 @@
+{
+  "entities": {
+    "PeripheralRequest": {
+      "title": "Peripheral Request",
+      "description": "A request for a new or replacement peripheral",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique ID of the request" },
+        "userName": { "type": "string", "description": "Name of the user who requested the peripheral" },
+        "userEmail": { "type": "string", "description": "Email of the user who requested the peripheral" },
+        "userId": { "type": "string", "description": "Firebase Auth UID of the user who requested the peripheral" },
+        "peripheralType": { 
+          "type": "string", 
+          "enum": ["Mouse", "Teclado", "Fone de Ouvido", "Monitor", "Webcam", "Cabos", "Adaptador", "Bateria/Carregador", "Suporte de Notebook", "Cadeira Ergonômica", "Mesa", "Outro"] 
+        },
+        "quantity": { "type": "integer", "description": "Number of items requested" },
+        "description": { "type": "string", "description": "Additional details about the request" },
+        "requestReason": { 
+          "type": "string", 
+          "enum": ["broken", "new_hire", "upgrade", "other"] 
+        },
+        "status": { 
+          "type": "string", 
+          "enum": ["pending", "ordered", "delivered"] 
+        },
+        "createdAt": { "type": "integer", "description": "Timestamp when the request was created" },
+        "deliveryDate": { "type": "integer", "description": "Timestamp when the peripheral was delivered" },
+        "urgency": { 
+          "type": "string", 
+          "enum": ["low", "medium", "high"] 
+        }
+      },
+      "required": ["id", "userName", "userEmail", "userId", "peripheralType", "quantity", "requestReason", "status", "createdAt", "urgency"]
+    }
+  },
+  "firestore": {
+    "/requests/{requestId}": {
+      "schema": "PeripheralRequest",
+      "description": "Collection of peripheral requests"
+    }
+  }
+}
