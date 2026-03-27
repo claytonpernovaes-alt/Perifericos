@@ -1,4 +1,4 @@
-import React, { useState, useEffect, FormEvent, Component, ReactNode } from 'react';
+import React, { useState, useEffect, FormEvent, Component, ReactNode, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Plus, 
@@ -64,6 +64,7 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import { 
   onSnapshot, 
+  QuerySnapshot,
   query, 
   orderBy, 
   where,
@@ -138,13 +139,17 @@ export default function App() {
   const [isAuthReady, setIsAuthReady] = useState(false);
   const [requests, setRequests] = useState<PeripheralRequest[]>([]);
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeliveryModalOpen, setIsDeliveryModalOpen] = useState(false);
   const [deliveryRequestId, setDeliveryRequestId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<string>('Todos');
   const [activeTab, setActiveTab] = useState<'active' | 'history' | 'stats'>('active');
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [forceDemoMode, setForceDemoMode] = useState(false);
+  const [showDebug, setShowDebug] = useState(false);
+  const [isMigrating, setIsMigrating] = useState(false);
 
   // Check if Firebase is configured
   const isFirebaseConfigured = !forceDemoMode && firebaseConfig.apiKey && 
@@ -164,14 +169,25 @@ export default function App() {
   // Delivery Modal state
   const [modalDeliveryDate, setModalDeliveryDate] = useState(new Date().toISOString().split('T')[0]);
 
+  const isAdmin = useMemo(() => {
+    if (!user?.email) return false;
+    const adminEmails = ['claytonper.novaes@mercadolivre.com', 'claytonnovaes01@gmail.com'];
+    const userEmail = user.email.toLowerCase();
+    return adminEmails.includes(userEmail) || (!isFirebaseConfigured && userEmail === 'demo@gmail.com');
+  }, [user?.email, isFirebaseConfigured]);
+
   // Auth listener
+  useEffect(() => {
+    console.log('Current User:', user?.email, 'isAdmin:', isAdmin);
+  }, [user, isAdmin]);
+
   useEffect(() => {
     if (!isFirebaseConfigured) {
       // Demo Mode: Set a mock user
       const mockUser = {
         uid: 'demo-user-123',
         displayName: 'Usuário Demo',
-        email: 'demo@mercadolivre.com',
+        email: 'demo@gmail.com',
         photoURL: null,
       };
       setUser(mockUser as any);
@@ -212,19 +228,53 @@ export default function App() {
     let q = query(requestsCollection, orderBy('createdAt', 'desc'));
     
     // If not admin, only show user's own requests
-    if (user.email !== 'claytonper.novaes@mercadolivre.com') {
+    if (!isAdmin) {
       q = query(requestsCollection, where('userId', '==', user.uid), orderBy('createdAt', 'desc'));
     }
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => doc.data() as PeripheralRequest);
-      setRequests(data);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'requests');
-    });
+    let currentUnsubscribe: (() => void) | null = null;
 
-    return () => unsubscribe();
-  }, [isAuthReady, user, isFirebaseConfigured]);
+    const setupListener = (queryToUse: any, isFallback = false) => {
+      const unsub = onSnapshot(queryToUse, (snapshot: QuerySnapshot) => {
+        const data = snapshot.docs.map(doc => doc.data() as PeripheralRequest);
+        console.log(`Received ${data.length} requests from Firestore. isAdmin: ${isAdmin}, isFallback: ${isFallback}`);
+        if (isFallback) {
+          setRequests(data.sort((a, b) => b.createdAt - a.createdAt));
+        } else {
+          setRequests(data);
+        }
+        setFirestoreError(null);
+      }, (error: any) => {
+        console.error('Firestore onSnapshot error:', error);
+        
+        if (error.code === 'permission-denied' && isAdmin) {
+          setFirestoreError('Erro de Permissão: O Firebase ainda não reconheceu seu e-mail como Admin. Tente deslogar e logar novamente.');
+        } else {
+          setFirestoreError(error.message || 'Erro ao carregar dados do Firestore');
+        }
+        
+        if (error.code === 'failed-precondition' && !isAdmin && !isFallback) {
+          console.warn('Missing index for filtered query. Falling back to simple query.');
+          const simpleQ = query(requestsCollection, where('userId', '==', user.uid));
+          if (currentUnsubscribe) currentUnsubscribe();
+          currentUnsubscribe = setupListener(simpleQ, true);
+        }
+
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'requests');
+        } catch (e) {
+          // Error already logged
+        }
+      });
+      return unsub;
+    };
+
+    currentUnsubscribe = setupListener(q);
+
+    return () => {
+      if (currentUnsubscribe) currentUnsubscribe();
+    };
+  }, [isAuthReady, user, isFirebaseConfigured, isAdmin]);
 
   // Sync to local storage in Demo Mode
   useEffect(() => {
@@ -235,10 +285,11 @@ export default function App() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || isSubmitting) return;
 
+    setIsSubmitting(true);
     const requestId = crypto.randomUUID();
-    const newRequest: PeripheralRequest = {
+    const requestData: any = {
       id: requestId,
       userName: formUserName || user.displayName || 'Usuário',
       userEmail: formUserEmail || user.email || '',
@@ -246,27 +297,50 @@ export default function App() {
       peripheralType,
       quantity,
       requestReason,
-      description,
+      description: description.trim(),
       status: 'pending',
       createdAt: Date.now(),
-      deliveryDate: formDeliveryDate ? new Date(formDeliveryDate).getTime() : undefined,
       urgency,
     };
 
+    if (formDeliveryDate) {
+      requestData.deliveryDate = new Date(formDeliveryDate).getTime();
+    }
+
     if (!isFirebaseConfigured) {
       // Demo Mode: Update local state
-      setRequests(prev => [newRequest, ...prev]);
+      setRequests(prev => [requestData as PeripheralRequest, ...prev]);
       setIsFormOpen(false);
       resetForm();
+      setIsSubmitting(false);
       return;
     }
 
     try {
-      await setDoc(doc(db, 'requests', requestId), newRequest);
+      console.log('Submitting request to Firestore:', requestData);
+      await setDoc(doc(db, 'requests', requestId), requestData);
+      console.log('Request submitted successfully');
       setIsFormOpen(false);
       resetForm();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `requests/${requestId}`);
+      alert('Solicitação enviada com sucesso!');
+    } catch (error: any) {
+      console.error('Detailed error submitting request:', error);
+      let errorMessage = 'Erro ao enviar solicitação. Por favor, tente novamente.';
+      
+      if (error.code === 'permission-denied') {
+        errorMessage = 'Erro de permissão: Você não tem autorização para realizar esta operação.';
+      } else if (error.message && error.message.includes('offline')) {
+        errorMessage = 'Erro de conexão: Verifique sua internet.';
+      }
+      
+      alert(errorMessage);
+      try {
+        handleFirestoreError(error, OperationType.WRITE, `requests/${requestId}`);
+      } catch (e) {
+        // Error already logged by handleFirestoreError
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -327,6 +401,54 @@ export default function App() {
     }
   };
 
+  const createTestRequest = async () => {
+    if (!user || !isFirebaseConfigured) return;
+    const id = crypto.randomUUID();
+    const testData: any = {
+      id,
+      userName: 'Teste do Sistema',
+      userEmail: user.email,
+      userId: user.uid,
+      peripheralType: 'Mouse',
+      quantity: 1,
+      requestReason: 'other',
+      description: 'Chamado de teste para validar conexão.',
+      status: 'pending',
+      createdAt: Date.now(),
+      urgency: 'low',
+    };
+    try {
+      await setDoc(doc(db, 'requests', id), testData);
+      alert('Chamado de teste criado com sucesso!');
+    } catch (e) {
+      alert('Erro ao criar teste: ' + (e as any).message);
+    }
+  };
+
+  const migrateLocalData = async () => {
+    const saved = localStorage.getItem('ml_peripherals_requests');
+    if (!saved || !user) {
+      alert('Nenhum dado local encontrado para migrar.');
+      return;
+    }
+    
+    setIsMigrating(true);
+    try {
+      const localRequests = JSON.parse(saved) as PeripheralRequest[];
+      let count = 0;
+      for (const req of localRequests) {
+        await setDoc(doc(db, 'requests', req.id), req);
+        count++;
+      }
+      alert(`${count} chamados migrados para o Firebase com sucesso!`);
+      localStorage.removeItem('ml_peripherals_requests');
+    } catch (e) {
+      alert('Erro na migração: ' + (e as any).message);
+    } finally {
+      setIsMigrating(false);
+    }
+  };
+
   const deleteRequest = async (id: string) => {
     if (!window.confirm('Tem certeza que deseja excluir esta solicitação?')) return;
     
@@ -345,8 +467,8 @@ export default function App() {
 
   const filteredRequests = requests.filter(r => {
     const matchesSearch = 
-      r.userName.toLowerCase().includes(searchTerm.toLowerCase()) || 
-      r.description.toLowerCase().includes(searchTerm.toLowerCase());
+      (r.userName || '').toLowerCase().includes(searchTerm.toLowerCase()) || 
+      (r.description || '').toLowerCase().includes(searchTerm.toLowerCase());
     const matchesFilter = filterType === 'Todos' || r.peripheralType === filterType;
     const matchesTab = activeTab === 'active' ? r.status !== 'delivered' : r.status === 'delivered';
     return matchesSearch && matchesFilter && matchesTab;
@@ -442,8 +564,6 @@ export default function App() {
     'Alta': '#FF5A5F',
   };
 
-  const isAdmin = user?.email === 'claytonper.novaes@mercadolivre.com' || user?.email === 'claytonnovaes01@gmail.com' || (!isFirebaseConfigured && user?.email === 'demo@mercadolivre.com');
-
   const handleLogin = async () => {
     setLoginError(null);
     try {
@@ -484,7 +604,7 @@ export default function App() {
             referrerPolicy="no-referrer"
           />
           <h1 className="text-2xl font-bold mb-2">Reposição de Periféricos</h1>
-          <p className="text-gray-500 mb-8">Faça login com sua conta corporativa para solicitar ou gerenciar periféricos.</p>
+          <p className="text-gray-500 mb-8">Faça login com sua conta Google para solicitar ou gerenciar periféricos.</p>
           
           {isFirebaseConfigured ? (
             <div className="space-y-4">
@@ -591,6 +711,22 @@ export default function App() {
 
       <main className="max-w-5xl mx-auto px-4 py-8">
         {/* Stats & Filters */}
+        {firestoreError && (
+          <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg flex items-center gap-3 text-red-700 text-sm">
+            <AlertCircle className="w-5 h-5 shrink-0" />
+            <div>
+              <p className="font-bold">Erro de Sincronização</p>
+              <p>{firestoreError}</p>
+              <button 
+                onClick={() => window.location.reload()} 
+                className="mt-2 text-xs font-bold underline hover:no-underline"
+              >
+                Tentar Recarregar Página
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
           <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm">
             <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Total de Pedidos</p>
@@ -693,8 +829,10 @@ export default function App() {
               <AnimatePresence mode="popLayout">
                 {filteredRequests.length === 0 ? (
                   <motion.div 
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
+                    initial={{ opacity: 0, y: 10, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.98 }}
+                    transition={{ duration: 0.3 }}
                     className="bg-white border border-dashed border-gray-300 rounded-lg p-12 text-center"
                   >
                     <div className="w-12 h-12 bg-gray-50 rounded-full flex items-center justify-center mx-auto mb-4">
@@ -723,9 +861,17 @@ export default function App() {
                       <motion.div
                         key={request.id}
                         layout
-                        initial={{ opacity: 0, y: 20 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, scale: 0.95 }}
+                        initial={{ opacity: 0, y: -20, scale: 0.95 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, x: -20, scale: 0.95 }}
+                        transition={{ 
+                          layout: { type: "spring", stiffness: 300, damping: 30 },
+                          type: "spring",
+                          stiffness: 400,
+                          damping: 30,
+                          mass: 0.8,
+                          opacity: { duration: 0.2 }
+                        }}
                         className="bg-white border border-gray-200 rounded-lg p-5 shadow-sm hover:shadow-md transition-shadow group relative overflow-hidden"
                       >
                         {/* Urgency Indicator Bar */}
@@ -743,12 +889,12 @@ export default function App() {
                             <div className="flex-1">
                               <div className="flex items-center gap-2 mb-1">
                                 <h3 className="font-bold text-gray-900">{request.userName}</h3>
-                                {request.userEmail === 'claytonper.novaes@mercadolivre.com' && (
+                                {(request.userEmail === 'claytonper.novaes@mercadolivre.com' || request.userEmail === 'claytonnovaes01@gmail.com') && (
                                   <span className="text-[9px] font-bold text-ml-blue uppercase tracking-wider bg-ml-blue/10 px-1.5 py-0.5 rounded">
                                     Admin
                                   </span>
                                 )}
-                                {isAdmin && request.userEmail !== 'claytonper.novaes@mercadolivre.com' && (
+                                {isAdmin && request.userEmail !== 'claytonper.novaes@mercadolivre.com' && request.userEmail !== 'claytonnovaes01@gmail.com' && (
                                   <span className="text-[10px] text-gray-400 font-normal">
                                     ({request.userEmail})
                                   </span>
@@ -840,8 +986,9 @@ export default function App() {
           </>
         ) : (
           <motion.div 
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 15 }}
             animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4, ease: "easeOut" }}
             className="space-y-8 pb-12"
           >
             <div className="flex justify-end">
@@ -995,6 +1142,54 @@ export default function App() {
             </div>
           </motion.div>
         )}
+        {/* Debug Info (Only for Admin) */}
+        {isAdmin && (
+          <div className="mt-12 pt-8 border-t border-gray-200">
+            <button 
+              onClick={() => setShowDebug(!showDebug)}
+              className="text-[10px] font-bold text-gray-400 uppercase tracking-widest hover:text-gray-600 transition-colors"
+            >
+              {showDebug ? 'Esconder Painel de Debug' : 'Mostrar Painel de Debug'}
+            </button>
+            
+            {showDebug && (
+              <motion.div 
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                className="mt-4 p-4 bg-gray-900 rounded-lg text-xs font-mono text-green-400 overflow-x-auto"
+              >
+                <p className="mb-2 text-gray-500">// Informações de Diagnóstico</p>
+                <p>Firebase Configurado: {isFirebaseConfigured ? 'SIM' : 'NÃO'}</p>
+                <p>Projeto ID: {firebaseConfig.projectId}</p>
+                <p>Usuário UID: {user.uid}</p>
+                <p>Usuário Email: {user.email}</p>
+                <p>Admin Status: {isAdmin ? 'VERDADEIRO' : 'FALSO'}</p>
+                <p>Total de Chamados Carregados: {requests.length}</p>
+                <p>Filtro Atual: {activeTab} / {filterType}</p>
+                <p className="mt-2 text-gray-500">// Último Erro Firestore:</p>
+                <p className={firestoreError ? 'text-red-400' : 'text-green-400'}>
+                  {firestoreError || 'Nenhum erro detectado'}
+                </p>
+                
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <button 
+                    onClick={createTestRequest}
+                    className="bg-ml-blue text-white px-3 py-1.5 rounded text-[10px] font-bold hover:bg-ml-blue/80"
+                  >
+                    Criar Chamado de Teste
+                  </button>
+                  <button 
+                    onClick={migrateLocalData}
+                    disabled={isMigrating}
+                    className="bg-green-600 text-white px-3 py-1.5 rounded text-[10px] font-bold hover:bg-green-700 disabled:opacity-50"
+                  >
+                    {isMigrating ? 'Migrando...' : 'Migrar Dados Locais para Firebase'}
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </div>
+        )}
       </main>
 
       {/* Modal Form */}
@@ -1042,7 +1237,7 @@ export default function App() {
                     <input 
                       required
                       type="email" 
-                      placeholder="seu.nome@mercadolivre.com"
+                      placeholder="seu.email@gmail.com"
                       value={formUserEmail}
                       onChange={(e) => setFormUserEmail(e.target.value)}
                       className="w-full px-4 py-3 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-ml-blue/20 transition-all"
@@ -1130,9 +1325,17 @@ export default function App() {
                 <div className="pt-2">
                   <button 
                     type="submit"
-                    className="w-full bg-ml-blue text-white py-4 rounded-lg font-bold hover:bg-ml-blue/90 transition-all shadow-lg shadow-ml-blue/20 active:scale-[0.98]"
+                    disabled={isSubmitting}
+                    className="w-full bg-ml-blue text-white py-4 rounded-lg font-bold hover:bg-ml-blue/90 transition-all shadow-lg shadow-ml-blue/20 active:scale-[0.98] disabled:opacity-70 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                   >
-                    Enviar Solicitação
+                    {isSubmitting ? (
+                      <>
+                        <RefreshCw className="w-5 h-5 animate-spin" />
+                        Enviando...
+                      </>
+                    ) : (
+                      'Enviar Solicitação'
+                    )}
                   </button>
                 </div>
               </form>

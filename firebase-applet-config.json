@@ -1,10 +1,10 @@
 {
+  "projectId": "hfhfhfhfhfhfh-88645",
+  "appId": "1:784460083884:web:cf87090f7f6a0ae54d2509",
   "apiKey": "AIzaSyBtoPn1mI1P5E403ykhPTgk1arLaovxAII",
   "authDomain": "hfhfhfhfhfhfh-88645.firebaseapp.com",
-  "projectId": "hfhfhfhfhfhfh-88645",
+  "firestoreDatabaseId": "ai-studio-67cd8a60-c21f-43ce-ac92-1ac6b4e974cc",
   "storageBucket": "hfhfhfhfhfhfh-88645.firebasestorage.app",
   "messagingSenderId": "784460083884",
-  "appId": "1:784460083884:web:2b1ceb604e1c7e1d4d2509",
-  "measurementId": "G-G6T2B0N896",
-  "firestoreDatabaseId": "(default)"
+  "measurementId": ""
 }
