@@ -1,0 +1,5 @@
+{
+  "name": "Remix: Reposição de Periféricos",
+  "description": "Aplicativo para funcionários da empresa solicitarem periféricos ausentes, como mouses ou fones de ouvido.",
+  "requestFramePermissions": []
+}
