@@ -680,7 +680,12 @@ export default function App() {
                             <div className="flex-1">
                               <div className="flex items-center gap-2 mb-1">
                                 <h3 className="font-bold text-gray-900">{request.userName}</h3>
-                                {isAdmin && (
+                                {request.userEmail === 'claytonper.novaes@mercadolivre.com' && (
+                                  <span className="text-[9px] font-bold text-ml-blue uppercase tracking-wider bg-ml-blue/10 px-1.5 py-0.5 rounded">
+                                    Admin
+                                  </span>
+                                )}
+                                {isAdmin && request.userEmail !== 'claytonper.novaes@mercadolivre.com' && (
                                   <span className="text-[10px] text-gray-400 font-normal">
                                     ({request.userEmail})
                                   </span>
